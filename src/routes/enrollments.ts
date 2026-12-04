@@ -1,8 +1,9 @@
 import express from "express";
-import { and, eq, getTableColumns } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 
 import { db } from "../db/index.js";
 import { classes, departments, enrollments, subjects, user } from "../db/schema/index.js";
+import { requireRole } from "../middleware/auth.js";
 
 const router = express.Router();
 
@@ -11,7 +12,11 @@ const getEnrollmentDetails = async (enrollmentId: number) => {
     .select({
       ...getTableColumns(enrollments),
       class: {
-        ...getTableColumns(classes),
+        id: classes.id,
+        name: classes.name,
+        description: classes.description,
+        status: classes.status,
+        capacity: classes.capacity,
       },
       subject: {
         ...getTableColumns(subjects),
@@ -20,7 +25,10 @@ const getEnrollmentDetails = async (enrollmentId: number) => {
         ...getTableColumns(departments),
       },
       teacher: {
-        ...getTableColumns(user),
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        image: user.image,
       },
     })
     .from(enrollments)
@@ -33,10 +41,94 @@ const getEnrollmentDetails = async (enrollmentId: number) => {
   return enrollment;
 };
 
-// Create enrollment
-router.post("/", async (req, res) => {
+router.get("/", async (req, res) => {
+  const currentUser = req.user;
+  if (!currentUser) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+
   try {
-    const { classId, studentId } = req.body;
+    const page = Math.max(1, parseInt(String(req.query.page ?? 1), 10) || 1);
+    const limit = Math.min(
+      Math.max(1, parseInt(String(req.query.limit ?? 10), 10) || 10),
+      100
+    );
+    const conditions =
+      currentUser.role === "student"
+        ? [eq(enrollments.studentId, currentUser.id)]
+        : currentUser.role === "teacher"
+          ? [eq(classes.teacherId, currentUser.id)]
+          : [];
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+
+    const [countResult, enrollmentList] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(enrollments)
+        .leftJoin(classes, eq(enrollments.classId, classes.id))
+        .where(whereClause),
+      db
+        .select({
+          ...getTableColumns(enrollments),
+          class: {
+            id: classes.id,
+            name: classes.name,
+            description: classes.description,
+            status: classes.status,
+            capacity: classes.capacity,
+            bannerUrl: classes.bannerUrl,
+          },
+          subject: {
+            id: subjects.id,
+            name: subjects.name,
+            code: subjects.code,
+          },
+          department: {
+            id: departments.id,
+            name: departments.name,
+          },
+          teacher: {
+            id: user.id,
+            name: user.name,
+          },
+        })
+        .from(enrollments)
+        .leftJoin(classes, eq(enrollments.classId, classes.id))
+        .leftJoin(subjects, eq(classes.subjectId, subjects.id))
+        .leftJoin(departments, eq(subjects.departmentId, departments.id))
+        .leftJoin(user, eq(classes.teacherId, user.id))
+        .where(whereClause)
+        .orderBy(desc(enrollments.createdAt))
+        .limit(limit)
+        .offset((page - 1) * limit),
+    ]);
+
+    const total = countResult[0]?.count ?? 0;
+    res.status(200).json({
+      data: enrollmentList,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error("GET /enrollments error:", error);
+    res.status(500).json({ error: "Failed to fetch enrollments" });
+  }
+});
+
+router.post("/", requireRole("student", "admin"), async (req, res) => {
+  try {
+    const currentUser = req.user;
+    if (!currentUser) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    const { classId } = req.body;
+    const studentId =
+      currentUser.role === "student" ? currentUser.id : req.body.studentId;
 
     if (!classId || !studentId) {
       return res
@@ -50,11 +142,16 @@ router.post("/", async (req, res) => {
       .where(eq(classes.id, classId));
 
     if (!classRecord) return res.status(404).json({ error: "Class not found" });
+    if (currentUser.role === "student" && classRecord.status !== "active") {
+      return res
+        .status(400)
+        .json({ error: "This class is not open for enrollment" });
+    }
 
     const [student] = await db
       .select()
       .from(user)
-      .where(eq(user.id, studentId));
+      .where(and(eq(user.id, studentId), eq(user.role, "student")));
 
     if (!student) return res.status(404).json({ error: "Student not found" });
 
@@ -91,14 +188,20 @@ router.post("/", async (req, res) => {
 });
 
 // Join class by invite code
-router.post("/join", async (req, res) => {
+router.post("/join", requireRole("student"), async (req, res) => {
   try {
-    const { inviteCode, studentId } = req.body;
+    const currentUser = req.user;
+    if (!currentUser) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
 
-    if (!inviteCode || !studentId) {
-      return res
-        .status(400)
-        .json({ error: "inviteCode and studentId are required" });
+    const { inviteCode: rawInviteCode } = req.body;
+    const studentId = currentUser.id;
+    const inviteCode =
+      typeof rawInviteCode === "string" ? rawInviteCode.trim() : rawInviteCode;
+
+    if (typeof inviteCode !== "string" || !inviteCode) {
+      return res.status(400).json({ error: "inviteCode is required" });
     }
 
     const [classRecord] = await db
@@ -107,11 +210,16 @@ router.post("/join", async (req, res) => {
       .where(eq(classes.inviteCode, inviteCode));
 
     if (!classRecord) return res.status(404).json({ error: "Class not found" });
+    if (classRecord.status !== "active") {
+      return res
+        .status(400)
+        .json({ error: "This class is not open for enrollment" });
+    }
 
     const [student] = await db
       .select()
       .from(user)
-      .where(eq(user.id, studentId));
+      .where(and(eq(user.id, studentId), eq(user.role, "student")));
 
     if (!student) return res.status(404).json({ error: "Student not found" });
 

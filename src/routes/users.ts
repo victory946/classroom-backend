@@ -6,6 +6,47 @@ import { classes, departments, enrollments, subjects, user } from "../db/schema/
 
 const router = express.Router();
 
+router.put("/:id", async (req, res) => {
+  const currentUser = req.user;
+  const { role } = req.body;
+
+  if (!currentUser) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+
+  if (role !== "admin" && role !== "teacher" && role !== "student") {
+    return res.status(400).json({ error: "Invalid role" });
+  }
+
+  if (req.params.id === currentUser.id && role !== "admin") {
+    return res
+      .status(400)
+      .json({ error: "You cannot remove your own admin role" });
+  }
+
+  try {
+    const [updatedUser] = await db
+      .update(user)
+      .set({ role })
+      .where(eq(user.id, req.params.id))
+      .returning({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      });
+
+    if (!updatedUser) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    res.status(200).json({ data: updatedUser });
+  } catch (error) {
+    console.error("PUT /users/:id error:", error);
+    res.status(500).json({ error: "Failed to update user role" });
+  }
+});
+
 // Get all users with optional search, role filter, and pagination
 router.get("/", async (req, res) => {
   try {

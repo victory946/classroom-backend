@@ -3,8 +3,10 @@ import { eq, ilike, or, and, desc, sql, getTableColumns } from "drizzle-orm";
 
 import { db } from "../db/index.js";
 import { classes, departments, enrollments, subjects, user } from "../db/schema/index.js";
+import { requireRole } from "../middleware/auth.js";
 
 const router = express.Router();
+const { inviteCode: _inviteCode, ...classColumns } = getTableColumns(classes);
 
 // Get all subjects with optional search, department filter, and pagination
 router.get("/", async (req, res) => {
@@ -72,7 +74,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-router.post("/", async (req, res) => {
+router.post("/", requireRole("admin"), async (req, res) => {
   try {
     const { departmentId, name, code, description } = req.body;
 
@@ -91,7 +93,7 @@ router.post("/", async (req, res) => {
 });
 
 // Get subject details with counts
-router.get("/:id", async (req, res) => {
+router.get("/:id", requireRole("admin", "teacher"), async (req, res) => {
   try {
     const subjectId = Number(req.params.id);
 
@@ -114,10 +116,15 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({ error: "Subject not found" });
     }
 
+    const classConditions = [eq(classes.subjectId, subjectId)];
+    if (req.user?.role === "teacher") {
+      classConditions.push(eq(classes.teacherId, req.user.id));
+    }
+
     const classesCount = await db
       .select({ count: sql<number>`count(*)` })
       .from(classes)
-      .where(eq(classes.subjectId, subjectId));
+      .where(and(...classConditions));
 
     res.status(200).json({
       data: {
@@ -134,7 +141,7 @@ router.get("/:id", async (req, res) => {
 });
 
 // List classes in a subject with pagination
-router.get("/:id/classes", async (req, res) => {
+router.get("/:id/classes", requireRole("admin", "teacher"), async (req, res) => {
   try {
     const subjectId = Number(req.params.id);
     const { page = 1, limit = 10 } = req.query;
@@ -147,23 +154,29 @@ router.get("/:id/classes", async (req, res) => {
     const limitPerPage = Math.max(1, +limit);
     const offset = (currentPage - 1) * limitPerPage;
 
+    const conditions = [eq(classes.subjectId, subjectId)];
+    if (req.user?.role === "teacher") {
+      conditions.push(eq(classes.teacherId, req.user.id));
+    }
+    const whereClause = and(...conditions);
+
     const countResult = await db
       .select({ count: sql<number>`count(*)` })
       .from(classes)
-      .where(eq(classes.subjectId, subjectId));
+      .where(whereClause);
 
     const totalCount = countResult[0]?.count ?? 0;
 
     const classesList = await db
       .select({
-        ...getTableColumns(classes),
+        ...classColumns,
         teacher: {
           ...getTableColumns(user),
         },
       })
       .from(classes)
       .leftJoin(user, eq(classes.teacherId, user.id))
-      .where(eq(classes.subjectId, subjectId))
+      .where(whereClause)
       .orderBy(desc(classes.createdAt))
       .limit(limitPerPage)
       .offset(offset);
@@ -184,7 +197,7 @@ router.get("/:id/classes", async (req, res) => {
 });
 
 // List users in a subject by role with pagination
-router.get("/:id/users", async (req, res) => {
+router.get("/:id/users", requireRole("admin"), async (req, res) => {
   try {
     const subjectId = Number(req.params.id);
     const { role, page = 1, limit = 10 } = req.query;

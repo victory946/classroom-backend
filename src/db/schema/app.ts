@@ -25,6 +25,14 @@ export const classStatusEnum = pgEnum("class_status", [
   "archived",
 ]);
 
+export type ClassMaterialAttachment = {
+  name: string;
+  url: string;
+  publicId: string;
+  mimeType: string;
+  bytes: number;
+};
+
 export const departments = pgTable("departments", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   code: varchar("code", { length: 50 }).notNull().unique(),
@@ -101,6 +109,30 @@ export const enrollments = pgTable(
   })
 );
 
+export const classMaterials = pgTable(
+  "class_materials",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    classId: integer("class_id")
+      .notNull()
+      .references(() => classes.id, { onDelete: "cascade" }),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    title: varchar("title", { length: 160 }).notNull(),
+    content: text("content").notNull(),
+    attachments: jsonb("attachments")
+      .$type<ClassMaterialAttachment[]>()
+      .notNull()
+      .default([]),
+    ...timestamps,
+  },
+  (table) => ({
+    classIdIdx: index("class_materials_class_id_idx").on(table.classId),
+    createdByIdx: index("class_materials_created_by_idx").on(table.createdBy),
+  })
+);
+
 export const departmentsRelations = relations(departments, ({ many }) => ({
   subjects: many(subjects),
 }));
@@ -123,7 +155,22 @@ export const classesRelations = relations(classes, ({ one, many }) => ({
     references: [user.id],
   }),
   enrollments: many(enrollments),
+  materials: many(classMaterials),
 }));
+
+export const classMaterialsRelations = relations(
+  classMaterials,
+  ({ one }) => ({
+    class: one(classes, {
+      fields: [classMaterials.classId],
+      references: [classes.id],
+    }),
+    creator: one(user, {
+      fields: [classMaterials.createdBy],
+      references: [user.id],
+    }),
+  })
+);
 
 export const enrollmentsRelations = relations(enrollments, ({ one }) => ({
   student: one(user, {
@@ -147,3 +194,6 @@ export type NewClass = typeof classes.$inferInsert;
 
 export type Enrollment = typeof enrollments.$inferSelect;
 export type NewEnrollment = typeof enrollments.$inferInsert;
+
+export type ClassMaterial = typeof classMaterials.$inferSelect;
+export type NewClassMaterial = typeof classMaterials.$inferInsert;

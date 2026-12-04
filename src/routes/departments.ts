@@ -9,8 +9,10 @@ import {
   subjects,
   user,
 } from "../db/schema/index.js";
+import { requireRole } from "../middleware/auth.js";
 
 const router = express.Router();
+const { inviteCode: _inviteCode, ...classColumns } = getTableColumns(classes);
 
 // Get all departments with optional search and pagination
 router.get("/", async (req, res) => {
@@ -70,7 +72,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-router.post("/", async (req, res) => {
+router.post("/", requireRole("admin"), async (req, res) => {
   try {
     const { code, name, description } = req.body;
 
@@ -106,6 +108,11 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({ error: "Department not found" });
     }
 
+    const classConditions = [eq(subjects.departmentId, departmentId)];
+    if (req.user?.role === "teacher") {
+      classConditions.push(eq(classes.teacherId, req.user.id));
+    }
+
     const [subjectsCount, classesCount, enrolledStudentsCount] =
       await Promise.all([
         db
@@ -116,7 +123,7 @@ router.get("/:id", async (req, res) => {
           .select({ count: sql<number>`count(${classes.id})` })
           .from(classes)
           .leftJoin(subjects, eq(classes.subjectId, subjects.id))
-          .where(eq(subjects.departmentId, departmentId)),
+          .where(and(...classConditions)),
         db
           .select({ count: sql<number>`count(distinct ${user.id})` })
           .from(user)
@@ -126,7 +133,10 @@ router.get("/:id", async (req, res) => {
           .where(
             and(
               eq(user.role, "student"),
-              eq(subjects.departmentId, departmentId)
+              eq(subjects.departmentId, departmentId),
+              ...(req.user?.role === "teacher"
+                ? [eq(classes.teacherId, req.user.id)]
+                : [])
             )
           ),
       ]);
@@ -207,17 +217,23 @@ router.get("/:id/classes", async (req, res) => {
     const limitPerPage = Math.max(1, +limit);
     const offset = (currentPage - 1) * limitPerPage;
 
+    const conditions = [eq(subjects.departmentId, departmentId)];
+    if (req.user?.role === "teacher") {
+      conditions.push(eq(classes.teacherId, req.user.id));
+    }
+    const whereClause = and(...conditions);
+
     const countResult = await db
       .select({ count: sql<number>`count(${classes.id})` })
       .from(classes)
       .leftJoin(subjects, eq(classes.subjectId, subjects.id))
-      .where(eq(subjects.departmentId, departmentId));
+      .where(whereClause);
 
     const totalCount = countResult[0]?.count ?? 0;
 
     const classesList = await db
       .select({
-        ...getTableColumns(classes),
+        ...classColumns,
         subject: {
           ...getTableColumns(subjects),
         },
@@ -228,7 +244,7 @@ router.get("/:id/classes", async (req, res) => {
       .from(classes)
       .leftJoin(subjects, eq(classes.subjectId, subjects.id))
       .leftJoin(user, eq(classes.teacherId, user.id))
-      .where(eq(subjects.departmentId, departmentId))
+      .where(whereClause)
       .orderBy(desc(classes.createdAt))
       .limit(limitPerPage)
       .offset(offset);
@@ -249,7 +265,7 @@ router.get("/:id/classes", async (req, res) => {
 });
 
 // List users in a department by role with pagination
-router.get("/:id/users", async (req, res) => {
+router.get("/:id/users", requireRole("admin"), async (req, res) => {
   try {
     const departmentId = Number(req.params.id);
     const { role, page = 1, limit = 10 } = req.query;

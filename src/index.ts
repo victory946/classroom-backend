@@ -9,9 +9,11 @@ import { toNodeHandler } from "better-auth/node";
 import subjectsRouter from "./routes/subjects.js";
 import usersRouter from "./routes/users.js";
 import classesRouter from "./routes/classes.js";
+import classMaterialsRouter from "./routes/class-materials.js";
 import departmentsRouter from "./routes/departments.js";
 import statsRouter from "./routes/stats.js";
 import enrollmentsRouter from "./routes/enrollments.js";
+import { requireAuth, requireRole } from "./middleware/auth.js";
 
 // import securityMiddleware from "./middleware/security.js";
 import { auth } from "./lib/auth.js";
@@ -33,12 +35,22 @@ app.use(express.json());
 
 // app.use(securityMiddleware);
 
-app.use("/api/subjects", subjectsRouter);
-app.use("/api/users", usersRouter);
-app.use("/api/classes", classesRouter);
-app.use("/api/departments", departmentsRouter);
-app.use("/api/stats", statsRouter);
-app.use("/api/enrollments", enrollmentsRouter);
+app.use("/api/subjects", requireAuth, subjectsRouter);
+app.use("/api/users", requireAuth, requireRole("admin"), usersRouter);
+app.use(
+  "/api/classes",
+  requireAuth,
+  classesRouter,
+  classMaterialsRouter
+);
+app.use(
+  "/api/departments",
+  requireAuth,
+  requireRole("admin", "teacher"),
+  departmentsRouter
+);
+app.use("/api/stats", requireAuth, requireRole("admin"), statsRouter);
+app.use("/api/enrollments", requireAuth, enrollmentsRouter);
 
 app.get("/", (req, res) => {
   res.send("Backend server is running!");
